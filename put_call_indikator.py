@@ -34,6 +34,7 @@ THRESHOLD = 50                # Überkauft/Überverkauft-Linien
 CACHE = Path("pc_cache.csv")  # bereits geholte Tage (spart Zeit beim nächsten Lauf)
 MANUAL = Path("pc_manual.csv")  # Optional: eigene Werte, Spalten: date,ratio
 OUT = "put_call_chart.html"
+MIN_DRAWDOWN = 0.0            # z.B. 0.05 = Pfeil nur, wenn der S&P >= 5 % unter seinem 52-Wochen-Hoch liegt
 MAX_SECONDS = 50 * 60         # Zeitbudget pro Lauf fürs Sammeln der Daten
 WORKERS = 4                   # parallele Abrufe
 
@@ -167,8 +168,6 @@ def build_indicator(ratio: pd.Series) -> pd.DataFrame:
     prev = df["ind"].shift()
     # Signal: Indikator dreht aus dem überverkauften Bereich nach oben (möglicher Boden)
     df["buy"] = (prev <= -THRESHOLD) & (df["ind"] > -THRESHOLD)
-    # Gegenstück: Indikator verlässt den überkauften Bereich nach unten
-    df["sell"] = (prev >= THRESHOLD) & (df["ind"] < THRESHOLD)
     return df
 
 
@@ -183,11 +182,11 @@ def make_chart(df: pd.DataFrame, spx: pd.Series, out: str = OUT):
                         subplot_titles=("S&P 500 (log)", "Put/Call-Oszillator (Nachbau)",
                                         "CBOE Total Put/Call Ratio"))
     fig.add_trace(go.Scatter(x=df.index, y=spx, name="S&P 500", line=dict(color="#dddddd")), 1, 1)
-    for col, name, color, sym in (("buy", "Dreht aus überverkauft", "#00cc66", "triangle-up"),
-                                  ("sell", "Dreht aus überkauft", "#ff4d4d", "triangle-down")):
-        idx = df.index[df[col]]
-        fig.add_trace(go.Scatter(x=idx, y=spx.reindex(idx), mode="markers", name=name,
-                                 marker=dict(color=color, size=10, symbol=sym)), 1, 1)
+    dd = spx / spx.rolling(252, min_periods=1).max() - 1      # Abstand zum 52-Wochen-Hoch
+    idx = df.index[df["buy"] & (dd <= -MIN_DRAWDOWN)]
+    fig.add_trace(go.Scatter(x=idx, y=spx.reindex(idx), mode="markers",
+                             name="Dreht aus überverkauft (Boden-Signal)",
+                             marker=dict(color="#00cc66", size=11, symbol="triangle-up")), 1, 1)
     fig.add_trace(go.Scatter(x=df.index, y=df["ind"], name="Oszillator",
                              line=dict(color="#2a9df4")), 2, 1)
     fig.add_hline(y=THRESHOLD, line_color="#cc2222", row=2, col=1)
@@ -201,7 +200,9 @@ def make_chart(df: pd.DataFrame, spx: pd.Series, out: str = OUT):
                              line=dict(color="#00cc66")), 3, 1)
     fig.update_yaxes(type="log", row=1, col=1)
     last = df.index[-1]
-    fig.update_xaxes(range=[last - pd.Timedelta(days=730), last + pd.Timedelta(days=10)])
+    fig.update_xaxes(range=[last - pd.Timedelta(days=730), last + pd.Timedelta(days=10)],
+                     hoverformat="%a, %d.%m.%Y", showspikes=True, spikemode="across",
+                     spikethickness=1, spikecolor="#888888")
     fig.update_layout(template="plotly_dark", height=950, hovermode="x unified",
                       legend=dict(orientation="h", y=-0.05))
     fig.write_html(out, include_plotlyjs="cdn")
