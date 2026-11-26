@@ -1,0 +1,28 @@
+name: Put/Call Chart
+on:
+  schedule:
+    - cron: "30 22 * * 1-5"   # Mo-Fr 22:30 UTC, nach US-Börsenschluss
+  workflow_dispatch:           # erlaubt manuelles Starten
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pandas numpy requests plotly yfinance
+      - run: python put_call_indikator.py
+      - run: |
+          mkdir -p docs
+          cp put_call_chart.html docs/index.html
+      - name: Ergebnis speichern
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add docs/index.html pc_cache.csv
+          git commit -m "Chart aktualisiert" || echo "nichts zu committen"
+          git push
