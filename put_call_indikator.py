@@ -16,7 +16,8 @@ Benötigt: pip install pandas numpy requests plotly yfinance
 """
 import re
 import time
-from datetime import date, timedelta
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta, timezone
 from io import StringIO
 from pathlib import Path
 
@@ -33,6 +34,8 @@ THRESHOLD = 50                # Überkauft/Überverkauft-Linien
 CACHE = Path("pc_cache.csv")  # bereits geholte Tage (spart Zeit beim nächsten Lauf)
 MANUAL = Path("pc_manual.csv")  # Optional: eigene Werte, Spalten: date,ratio
 OUT = "put_call_chart.html"
+MAX_SECONDS = 50 * 60         # Zeitbudget pro Lauf fürs Sammeln der Daten
+WORKERS = 4                   # parallele Abrufe
 
 CSV_URL = "https://cdn.cboe.com/resources/options/volume_and_call_put_ratios/totalpc.csv"
 DAILY_URL = "https://www.cboe.com/us/options/market_statistics/daily/?dt={d}"
@@ -63,40 +66,71 @@ def parse_daily_page(html: str):
     return (call, put) if call > 0 else None
 
 
+def fetch_day(day):
+    """Gibt (Ergebnis, html) zurück. Ergebnis: (call, put) | None (keine Daten) | "error"."""
+    for attempt in range(3):
+        try:
+            r = requests.get(DAILY_URL.format(d=day.isoformat()), headers=HEADERS, timeout=20)
+            if r.status_code == 200:
+                return parse_daily_page(r.text), r.text
+        except requests.RequestException:
+            pass
+        time.sleep(1 + attempt)
+    return "error", ""
+
+
 def scrape_recent(first_day: date) -> pd.DataFrame:
-    """Holt Tag für Tag die Cboe-Tagesstatistik. Ergebnis wird in CACHE gespeichert."""
+    """Holt die Cboe-Tagesstatistik (parallel, mit Zeitbudget). Ergebnis liegt in CACHE."""
     if CACHE.exists():
         cached = pd.read_csv(CACHE, parse_dates=["date"])
     else:
         cached = pd.DataFrame({"date": pd.to_datetime([]), "call": [], "put": []})
-    have = set(cached["date"].dt.date)
     rows = cached.to_dict("records")
-    day, today = first_day, date.today()
-    todo = [d for d in (first_day + timedelta(n) for n in range((today - first_day).days + 1))
-            if d.weekday() < 5 and d not in have]
-    print(f"{len(todo)} Tage zu holen (einmalig kann das einige Minuten dauern) ...")
-    for i, day in enumerate(todo, 1):
-        try:
-            r = requests.get(DAILY_URL.format(d=day.isoformat()), headers=HEADERS, timeout=30)
-            vols = parse_daily_page(r.text)
-        except requests.RequestException as e:
-            print("  Netzwerkfehler", day, e)
-            vols = None
-        if vols:
-            rows.append({"date": pd.Timestamp(day), "call": vols[0], "put": vols[1]})
-        if i % 50 == 0:
+    have = set(cached["date"].dt.date)
+    ok = int((cached["call"] > 0).sum())
+
+    today = date.today()
+    last = today if datetime.now(timezone.utc).hour >= 22 else today - timedelta(days=1)
+    days = (first_day + timedelta(n) for n in range((last - first_day).days + 1))
+    todo = [d for d in days if d.weekday() < 5 and d not in have]
+    print(f"{len(todo)} Tage zu holen (Zeitbudget {MAX_SECONDS // 60} Min.) ...", flush=True)
+
+    t0 = time.time()
+    with ThreadPoolExecutor(WORKERS) as ex:
+        for i in range(0, len(todo), 40):
+            if time.time() - t0 > MAX_SECONDS:
+                print("Zeitbudget erreicht - Rest folgt beim nächsten Lauf.")
+                break
+            batch = todo[i:i + 40]
+            results = list(ex.map(fetch_day, batch))
+            for day, (res, html) in zip(batch, results):
+                if res == "error":
+                    continue                      # Netzwerkproblem: später erneut versuchen
+                if res is None:
+                    if ok > 0:                    # Feiertag/keine Daten: merken, nicht erneut abfragen
+                        rows.append({"date": pd.Timestamp(day), "call": 0, "put": 0})
+                    continue
+                rows.append({"date": pd.Timestamp(day), "call": res[0], "put": res[1]})
+                ok += 1
+            if ok == 0:
+                txt = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", results[0][1]))
+                raise RuntimeError(
+                    "Keine Daten aus den Cboe-Seiten lesbar. Vermutlich lädt Cboe die Tabelle per "
+                    f"JavaScript nach. Länge HTML: {len(results[0][1])}, "
+                    f"'SUM OF ALL PRODUCTS' enthalten: {'SUM OF ALL PRODUCTS' in results[0][1]}. "
+                    f"Textanfang: {txt[:300]!r}")
             pd.DataFrame(rows).to_csv(CACHE, index=False)
-            print(f"  {i}/{len(todo)} ({day})")
-        time.sleep(0.4)
+            print(f"  {min(i + 40, len(todo))}/{len(todo)} (bis {batch[-1]})", flush=True)
+
     df = pd.DataFrame(rows)
     if df.empty:
         return df
     df["date"] = pd.to_datetime(df["date"])
     df = df.sort_values("date").drop_duplicates("date")
-    # Feiertage liefern oft die Zahlen des Vortags -> identische Volumina entfernen
-    df = df[~((df["call"] == df["call"].shift()) & (df["put"] == df["put"].shift()))]
     df.to_csv(CACHE, index=False)
-    return df
+    df = df[df["call"] > 0]
+    # Feiertage liefern manchmal die Zahlen des Vortags -> identische Volumina entfernen
+    return df[~((df["call"] == df["call"].shift()) & (df["put"] == df["put"].shift()))]
 
 
 def load_ratio() -> pd.Series:
