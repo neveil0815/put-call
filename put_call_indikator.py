@@ -65,8 +65,10 @@ def parse_daily_page(html: str):
 
 def scrape_recent(first_day: date) -> pd.DataFrame:
     """Holt Tag für Tag die Cboe-Tagesstatistik. Ergebnis wird in CACHE gespeichert."""
-    cached = pd.read_csv(CACHE, parse_dates=["date"]) if CACHE.exists() else \
-        pd.DataFrame(columns=["date", "call", "put"])
+    if CACHE.exists():
+        cached = pd.read_csv(CACHE, parse_dates=["date"])
+    else:
+        cached = pd.DataFrame({"date": pd.to_datetime([]), "call": [], "put": []})
     have = set(cached["date"].dt.date)
     rows = cached.to_dict("records")
     day, today = first_day, date.today()
