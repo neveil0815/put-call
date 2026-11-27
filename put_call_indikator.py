@@ -34,7 +34,8 @@ THRESHOLD = 50                # Überkauft/Überverkauft-Linien
 CACHE = Path("pc_cache.csv")  # bereits geholte Tage (spart Zeit beim nächsten Lauf)
 MANUAL = Path("pc_manual.csv")  # Optional: eigene Werte, Spalten: date,ratio
 OUT = "put_call_chart.html"
-MIN_DRAWDOWN = 0.0            # z.B. 0.05 = Pfeil nur, wenn der S&P >= 5 % unter seinem 52-Wochen-Hoch liegt
+MIN_DRAWDOWN = 0.0            # Startwert des Schiebereglers im Chart (0.05 = Pfeile nur ab 5 % unter dem 52-Wochen-Hoch)
+DRAWDOWN_LEVELS = [0.0, 0.03, 0.05, 0.08, 0.10, 0.15, 0.20]   # Stufen des Schiebereglers
 MAX_SECONDS = 50 * 60         # Zeitbudget pro Lauf fürs Sammeln der Daten
 WORKERS = 4                   # parallele Abrufe
 
@@ -181,12 +182,20 @@ def make_chart(df: pd.DataFrame, spx: pd.Series, out: str = OUT):
                         row_heights=[0.45, 0.35, 0.20],
                         subplot_titles=("S&P 500 (log)", "Put/Call-Oszillator (Nachbau)",
                                         "CBOE Total Put/Call Ratio"))
+    # Trace 0: S&P 500
     fig.add_trace(go.Scatter(x=df.index, y=spx, name="S&P 500", line=dict(color="#dddddd")), 1, 1)
+
+    # Traces 1..n: Boden-Pfeile, je einer pro Drawdown-Stufe. Der Schieberegler oben blendet um.
     dd = spx / spx.rolling(252, min_periods=1).max() - 1      # Abstand zum 52-Wochen-Hoch
-    idx = df.index[df["buy"] & (dd <= -MIN_DRAWDOWN)]
-    fig.add_trace(go.Scatter(x=idx, y=spx.reindex(idx), mode="markers",
-                             name="Dreht aus überverkauft (Boden-Signal)",
-                             marker=dict(color="#00cc66", size=11, symbol="triangle-up")), 1, 1)
+    levels = sorted(set(DRAWDOWN_LEVELS) | {MIN_DRAWDOWN})
+    marker_idx = list(range(1, 1 + len(levels)))
+    for lv in levels:
+        idx = df.index[df["buy"] & (dd <= -lv)]
+        name = "Boden-Signal" if lv == 0 else f"Boden-Signal (S&P mind. {lv * 100:g} % unter 52-Wochen-Hoch)"
+        fig.add_trace(go.Scatter(x=idx, y=spx.reindex(idx), mode="markers", name=name,
+                                 visible=(lv == MIN_DRAWDOWN),
+                                 marker=dict(color="#00cc66", size=11, symbol="triangle-up")), 1, 1)
+
     fig.add_trace(go.Scatter(x=df.index, y=df["ind"], name="Oszillator",
                              line=dict(color="#2a9df4")), 2, 1)
     fig.add_hline(y=THRESHOLD, line_color="#cc2222", row=2, col=1)
@@ -198,13 +207,28 @@ def make_chart(df: pd.DataFrame, spx: pd.Series, out: str = OUT):
                              line=dict(color="#2a9df4")), 3, 1)
     fig.add_trace(go.Scatter(x=df.index, y=df["slow"], name=f"{SLOW} DMA",
                              line=dict(color="#00cc66")), 3, 1)
+
+    # Alle Traces auf dieselbe x-Achse legen: dann geht die senkrechte Hilfslinie durch alle
+    # drei Charts, und das Hover-Fenster zeigt die Werte aller Charts für denselben Tag.
+    fig.update_traces(xaxis="x")
+
     fig.update_yaxes(type="log", row=1, col=1)
     last = df.index[-1]
     fig.update_xaxes(range=[last - pd.Timedelta(days=730), last + pd.Timedelta(days=10)],
                      hoverformat="%a, %d.%m.%Y", showspikes=True, spikemode="across",
-                     spikethickness=1, spikecolor="#888888")
-    fig.update_layout(template="plotly_dark", height=950, hovermode="x unified",
-                      legend=dict(orientation="h", y=-0.05))
+                     spikesnap="cursor", spikethickness=1, spikecolor="#888888", spikedash="solid")
+
+    # Schieberegler: Mindest-Abstand des S&P zum 52-Wochen-Hoch, ab dem Pfeile gezeigt werden
+    steps = [dict(method="restyle", label="alle" if lv == 0 else f"{lv * 100:g} %",
+                  args=[{"visible": [j == k for j in range(len(levels))]}, marker_idx])
+             for k, lv in enumerate(levels)]
+    slider = dict(active=levels.index(MIN_DRAWDOWN), steps=steps, x=0.02, len=0.96,
+                  y=1.09, yanchor="bottom", pad=dict(t=0, b=0),
+                  currentvalue=dict(prefix="Pfeile nur, wenn S&P mindestens so weit unter dem "
+                                           "52-Wochen-Hoch liegt: ", xanchor="left"))
+    fig.update_layout(template="plotly_dark", height=980, hovermode="x unified",
+                      margin=dict(t=130), sliders=[slider],
+                      legend=dict(orientation="h", y=-0.06))
     fig.write_html(out, include_plotlyjs="cdn")
     print("Chart gespeichert:", out)
 
