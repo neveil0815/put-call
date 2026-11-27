@@ -233,7 +233,10 @@ def make_chart(df: pd.DataFrame, spx: pd.Series, out: str = OUT):
                   y=1.09, yanchor="bottom", pad=dict(t=0, b=0),
                   currentvalue=dict(prefix="Pfeile nur, wenn S&P mindestens so weit unter dem "
                                            "52-Wochen-Hoch liegt: ", xanchor="left"))
+    # Transparenter Plot-Hintergrund: Die Ankerpunkte oben erzeugen zusätzliche Teil-Charts, deren
+    # (sonst deckender) Hintergrund die Linien der beiden unteren Charts verdecken würde.
     fig.update_layout(template="plotly_dark", height=980, hovermode="x unified",
+                      plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="#111111",
                       margin=dict(t=130), sliders=[slider],
                       legend=dict(orientation="h", y=-0.06))
     fig.write_html(out, include_plotlyjs="cdn")
