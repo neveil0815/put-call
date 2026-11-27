@@ -34,7 +34,7 @@ THRESHOLD = 50                # Überkauft/Überverkauft-Linien
 CACHE = Path("pc_cache.csv")  # bereits geholte Tage (spart Zeit beim nächsten Lauf)
 MANUAL = Path("pc_manual.csv")  # Optional: eigene Werte, Spalten: date,ratio
 OUT = "put_call_chart.html"
-MIN_DRAWDOWN = 0.0            # Startwert des Schiebereglers im Chart (0.05 = Pfeile nur ab 5 % unter dem 52-Wochen-Hoch)
+MIN_DRAWDOWN = 0.10           # Startwert des Schiebereglers im Chart (0.10 = Pfeile nur ab 10 % unter dem 52-Wochen-Hoch)
 DRAWDOWN_LEVELS = [0.0, 0.03, 0.05, 0.08, 0.10, 0.15, 0.20]   # Stufen des Schiebereglers
 MAX_SECONDS = 50 * 60         # Zeitbudget pro Lauf fürs Sammeln der Daten
 WORKERS = 4                   # parallele Abrufe
@@ -211,6 +211,13 @@ def make_chart(df: pd.DataFrame, spx: pd.Series, out: str = OUT):
     # Alle Traces auf dieselbe x-Achse legen: dann geht die senkrechte Hilfslinie durch alle
     # drei Charts, und das Hover-Fenster zeigt die Werte aller Charts für denselben Tag.
     fig.update_traces(xaxis="x")
+    # Unsichtbare Ankerpunkte auf den beiden unteren (sonst leeren) Zeitachsen. Ohne sie nimmt
+    # "Autoscale" für diese Achsen einen Standardbereich um 1970 an und der Chart hat links Leerraum.
+    anchor_x = [df.index[0], df.index[-1]]
+    for ax, y0 in (("2", df["ind"].dropna().iloc[0]), ("3", df["ratio"].dropna().iloc[0])):
+        fig.add_trace(go.Scatter(x=anchor_x, y=[y0, y0], xaxis="x" + ax, yaxis="y" + ax,
+                                 mode="markers", marker=dict(opacity=0), hoverinfo="skip",
+                                 showlegend=False))
 
     fig.update_yaxes(type="log", row=1, col=1)
     last = df.index[-1]
